@@ -36,13 +36,14 @@ class Lease:
     def release(self) -> None:
         if not self._released:
             self._released = True
-            self._router._release(self.target)
+            self._router._release(self.target, self.alias)
 
 
 class TrafficRouter:
     def __init__(self, metrics: Metrics | None = None) -> None:
         self._routes: dict[str, str] = {}
         self._inflight: Counter[str] = Counter()
+        self._served: Counter[str] = Counter()
         self._idle: dict[str, asyncio.Event] = {}
         self._metrics = metrics
 
@@ -76,7 +77,9 @@ class TrafficRouter:
             self._metrics.inflight.labels(target=target).inc()
         return Lease(model=model, alias=alias, target=target, _router=self)
 
-    def _release(self, target: str) -> None:
+    def _release(self, target: str, alias: str | None = None) -> None:
+        if alias is not None:
+            self._served[alias] += 1
         self._inflight[target] -= 1
         if self._metrics is not None:
             self._metrics.inflight.labels(target=target).dec()
@@ -88,6 +91,9 @@ class TrafficRouter:
 
     def inflight(self, target: str) -> int:
         return self._inflight.get(target, 0)
+
+    def served(self, alias: str) -> int:
+        return self._served.get(alias, 0)
 
     async def wait_idle(self, target: str, timeout_s: float) -> bool:
         """Wait until ``target`` has no leases. Returns ``False`` on timeout."""

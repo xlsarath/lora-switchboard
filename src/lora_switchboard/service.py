@@ -96,6 +96,7 @@ class ReconcileResult(BaseModel):
 class AliasStatus(BaseModel):
     alias: Alias
     inflight: int
+    served_since_start: int = 0
     in_vllm: bool | None
 
 
@@ -800,6 +801,7 @@ class RolloutService:
             AliasStatus(
                 alias=a,
                 inflight=self._router.inflight(a.target),
+                served_since_start=self._router.served(a.name),
                 in_vllm=None if vllm_ids is None else a.target in vllm_ids,
             )
             for a in self._registry.list_aliases()

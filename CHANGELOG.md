@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Per-alias completed request counter (`served_since_start`) in `GET /admin/status`
+  and `served` column in `lora-switchboard status` (#5).
+
 ## [0.1.0] - 2026-11-16
 
 First public release.
