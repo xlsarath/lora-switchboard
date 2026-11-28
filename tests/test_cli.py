@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
 from typer.testing import CliRunner
 
 from lora_switchboard.app import create_app
-from lora_switchboard.cli import EXIT_SMOKE_FAILED, app
+from lora_switchboard.cli import EXIT_SMOKE_FAILED, _Ctx, app
 from lora_switchboard.fake_vllm import create_fake_vllm
 
 from .conftest import BASE_MODEL, SMOKE_YAML, LiveStack, ServerThread, make_settings
@@ -84,6 +86,7 @@ def test_full_rollout_through_the_cli(live: LiveStack, smoke_file: Path) -> None
     assert code == 0
     assert "support-bot@v3" in out
     assert "reachable" in out
+    assert "served" in out
 
     code, out = cli(live, "history", "--alias", "support")
     assert code == 0
@@ -97,6 +100,7 @@ def test_full_rollout_through_the_cli(live: LiveStack, smoke_file: Path) -> None
     code, out = cli(live, "--json", "status")
     assert code == 0
     assert '"vllm_reachable": true' in out
+    assert '"served_since_start": 0' in out
 
 
 def test_cli_argument_errors(live: LiveStack, smoke_file: Path) -> None:
@@ -138,6 +142,69 @@ def test_readyz_reports_vllm_down(tmp_path: Path) -> None:
         assert httpx.get(f"{sb.url}/readyz").status_code == 503
         proxied = httpx.post(f"{sb.url}/v1/chat/completions", json={"model": "x", "messages": []})
         assert proxied.status_code == 502
+
+
+def test_cli_status_served_column_and_backward_compatibility(
+    live: LiveStack, smoke_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    code, out = cli(
+        live,
+        "deploy",
+        "support-bot",
+        "--path",
+        "/adapters/support/v1",
+        "--base-model",
+        BASE_MODEL,
+        "--alias",
+        "support",
+        "--smoke",
+        str(smoke_file),
+    )
+    assert code == 0
+
+    # Before traffic
+    code, out = cli(live, "status")
+    assert code == 0
+    assert "served" in out
+    assert re.search(r"support\s+support-bot@v1\s+0\s+0\s+yes", out)
+
+    # Send 2 requests via proxy
+    with httpx.Client(base_url=live.url) as client:
+        client.post(
+            "/v1/chat/completions",
+            json={"model": "support", "messages": [{"role": "user", "content": "hi"}]},
+        )
+        client.post(
+            "/v1/chat/completions",
+            json={"model": "support", "messages": [{"role": "user", "content": "hi"}]},
+        )
+
+    # Human table output
+    code, out = cli(live, "status")
+    assert code == 0
+    assert "served" in out
+    assert re.search(r"support\s+support-bot@v1\s+0\s+2\s+yes", out)
+
+    # JSON output
+    code, out = cli(live, "--json", "status")
+    assert code == 0
+    assert '"served_since_start": 2' in out
+
+    # Backward compatibility with older server response missing served_since_start
+    orig_call = _Ctx.call
+
+    def mock_call(self: Any, method: str, path: str, **kwargs: Any) -> Any:
+        res = orig_call(self, method, path, **kwargs)
+        if path == "/admin/status" and isinstance(res, dict) and "aliases" in res:
+            for item in res["aliases"]:
+                item.pop("served_since_start", None)
+        return res
+
+    monkeypatch.setattr(_Ctx, "call", mock_call)
+    code, out = cli(live, "status")
+    assert code == 0
+    assert "served" in out
+    assert re.search(r"support\s+support-bot@v1\s+0\s+-\s+yes", out)
 
 
 @pytest.fixture(autouse=True)

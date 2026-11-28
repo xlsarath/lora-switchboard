@@ -246,3 +246,220 @@ async def test_old_version_unloads_only_after_streams_drain(live: LiveStack) -> 
         history = (await client.get("/admin/history", params={"adapter": "support-bot"})).json()
         assert history[0]["type"] == "unload"
         assert history[0]["detail"] == {"reason": "gc"}
+
+
+def test_router_served_counter_unit() -> None:
+    """Direct unit tests for TrafficRouter served counter semantics and idempotency."""
+    from lora_switchboard.router import TrafficRouter
+
+    router = TrafficRouter()
+    assert router.served("unknown") == 0
+    assert router.served("support") == 0
+
+    router.set_route("support", "support-bot@v1")
+    assert router.served("support") == 0
+
+    # 1. Aliased lease does not increment counter on acquire, only on release
+    lease1 = router.acquire("support")
+    assert lease1.alias == "support"
+    assert lease1.target == "support-bot@v1"
+    assert router.inflight("support-bot@v1") == 1
+    assert router.served("support") == 0
+    lease1.release()
+    assert router.served("support") == 1
+    assert router.inflight("support-bot@v1") == 0
+
+    # 2. Duplicate lease release is idempotent and does not increment again
+    lease1.release()
+    assert router.served("support") == 1
+    assert router.inflight("support-bot@v1") == 0
+
+    # 3. Direct unaliased model request does not increment alias counter
+    direct_lease = router.acquire("Qwen/Base")
+    assert direct_lease.alias is None
+    direct_lease.release()
+    assert router.served("support") == 1
+    assert router.served("Qwen/Base") == 0
+
+    # 4. Target promotion preserves accumulated alias count
+    router.set_route("support", "support-bot@v2")
+    lease2 = router.acquire("support")
+    assert lease2.alias == "support"
+    assert lease2.target == "support-bot@v2"
+    lease2.release()
+    assert router.served("support") == 2
+
+
+def test_alias_served_counter_in_status_e2e(live: LiveStack) -> None:
+    """E2E test verifying served_since_start in GET /admin/status across requests and flips."""
+    with httpx.Client(base_url=live.url) as client:
+        deploy(client, "/adapters/support/v1", alias="support")
+        # Deploy a second alias pointing to the same adapter version to test isolation
+        client.post(
+            "/admin/aliases/billing/promote",
+            json={"version": 1, "adapter": "support-bot"},
+        )
+
+        def get_served(alias_name: str) -> int:
+            st = client.get("/admin/status").json()
+            entry = next(
+                (a for a in st["aliases"] if a["alias"]["name"] == alias_name),
+                None,
+            )
+            assert entry is not None, f"alias {alias_name} not found in status"
+            return entry["served_since_start"]
+
+        # Initial counter is zero
+        assert get_served("support") == 0
+        assert get_served("billing") == 0
+
+        # Multiple requests through 'support'
+        for _ in range(3):
+            resp = client.post("/v1/chat/completions", json=chat("support"))
+            assert resp.status_code == 200
+
+        assert get_served("support") == 3
+        assert get_served("billing") == 0  # Isolation between aliases
+
+        # Direct unaliased requests (base model & pinned version)
+        r_base = client.post("/v1/chat/completions", json=chat(BASE_MODEL))
+        assert r_base.status_code == 200
+        r_pinned = client.post("/v1/chat/completions", json=chat("support-bot@v1"))
+        assert r_pinned.status_code == 200
+
+        # Neither alias counter changes
+        assert get_served("support") == 3
+        assert get_served("billing") == 0
+
+        # One request through 'billing'
+        r_bill = client.post("/v1/chat/completions", json=chat("billing"))
+        assert r_bill.status_code == 200
+        assert get_served("billing") == 1
+        assert get_served("support") == 3
+
+        # Version switching / promotion: deploy v2 and promote 'support'
+        deploy(client, "/adapters/support/v2", alias="support")
+        # Send 2 more requests through 'support' (now on v2)
+        for _ in range(2):
+            r = client.post("/v1/chat/completions", json=chat("support"))
+            assert r.status_code == 200
+            assert r.headers["x-switchboard-target"] == "support-bot@v2"
+
+        # Counter persists and continues incrementing across flips
+        assert get_served("support") == 5
+        assert get_served("billing") == 1
+
+
+async def test_alias_served_counter_failure_and_cancel_semantics() -> None:
+    """Verify counter increments on lease release for timeouts, errors, and cancellations."""
+    from lora_switchboard.metrics import Metrics
+    from lora_switchboard.proxy import ProxyService
+    from lora_switchboard.router import TrafficRouter
+    from lora_switchboard.vllm import VLLMClient
+
+    body = json.dumps({"model": "support"}).encode()
+    metrics = Metrics()
+    router = TrafficRouter(metrics)
+    router.set_route("support", "support-bot@v1")
+    rollout_stub: Any = None
+
+    # 1. Pre-lease rejections (invalid JSON / blocked path) do not increment counter
+    vllm_ok = VLLMClient(
+        "http://fake",
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, json={"ok": True})),
+    )
+    proxy_ok = ProxyService(router, vllm_ok, rollout_stub, metrics)
+    assert (await proxy_ok.forward("load_lora_adapter", body, {})).status_code == 404
+    assert (await proxy_ok.forward("chat/completions", b"{bad", {})).status_code == 400
+    assert router.served("support") == 0
+    await vllm_ok.aclose()
+
+    # 2. Upstream timeout (504) and transport error (502) release lease and increment counter
+    for exc_factory, expected_status in (
+        (lambda req: httpx.ReadTimeout("timeout", request=req), 504),
+        (lambda req: httpx.ConnectError("down", request=req), 502),
+    ):
+
+        async def fail_handler(req: httpx.Request, make_exc: Any = exc_factory) -> httpx.Response:
+            raise make_exc(req)
+
+        vllm = VLLMClient("http://fake", transport=httpx.MockTransport(fail_handler))
+        proxy = ProxyService(router, vllm, rollout_stub, metrics)
+        resp = await proxy.forward("chat/completions", body, {})
+        assert resp.status_code == expected_status
+        assert router.inflight("support-bot@v1") == 0
+        await vllm.aclose()
+    assert router.served("support") == 2
+
+    # 3. Upstream HTTP 500 drains through _relay, releases lease, and increments counter
+    vllm_500 = VLLMClient(
+        "http://fake",
+        transport=httpx.MockTransport(lambda req: httpx.Response(500, json={"error": "boom"})),
+    )
+    proxy_500 = ProxyService(router, vllm_500, rollout_stub, metrics)
+    resp_500 = await proxy_500.forward("chat/completions", body, {})
+    assert resp_500.status_code == 500
+    assert router.served("support") == 2  # Not incremented before stream body is consumed
+    async for _ in resp_500.body_iterator:
+        pass
+    assert router.served("support") == 3
+    assert router.inflight("support-bot@v1") == 0
+    await vllm_500.aclose()
+
+    # 4. Cancelled request during upstream send does not count until cancellation triggers release
+    started = asyncio.Event()
+
+    async def hanging_send(req: httpx.Request) -> httpx.Response:
+        started.set()
+        await asyncio.Event().wait()
+        return httpx.Response(200)
+
+    vllm_hang = VLLMClient("http://fake", transport=httpx.MockTransport(hanging_send))
+    proxy_hang = ProxyService(router, vllm_hang, rollout_stub, metrics)
+    task = asyncio.create_task(proxy_hang.forward("chat/completions", body, {}))
+    await started.wait()
+    assert router.inflight("support-bot@v1") == 1
+    assert router.served("support") == 3
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert router.inflight("support-bot@v1") == 0
+    assert router.served("support") == 4
+    await vllm_hang.aclose()
+
+    # 5. Cancelled streaming request mid-relay releases lease and increments counter
+    chunk_sent = asyncio.Event()
+
+    class HangingStream(httpx.AsyncByteStream):
+        async def __aiter__(self) -> Any:
+            yield b"data: chunk\n\n"
+            chunk_sent.set()
+            await asyncio.Event().wait()
+
+    vllm_stream = VLLMClient(
+        "http://fake",
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, stream=HangingStream())),
+    )
+    proxy_stream = ProxyService(router, vllm_stream, rollout_stub, metrics)
+    stream_resp = await proxy_stream.forward("chat/completions", body, {})
+
+    async def consume() -> None:
+        async for _ in stream_resp.body_iterator:
+            pass
+
+    stream_task = asyncio.create_task(consume())
+    await chunk_sent.wait()
+    assert router.inflight("support-bot@v1") == 1
+    assert router.served("support") == 4
+    stream_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await stream_task
+    assert router.inflight("support-bot@v1") == 0
+    assert router.served("support") == 5
+    await vllm_stream.aclose()
+
+    # 6. Prometheus metrics remain unchanged and record exact statuses
+    prom_text = metrics.render().decode()
+    assert 'lsb_proxy_requests_total{alias="support",status="timeout"' in prom_text
+    assert 'lsb_proxy_requests_total{alias="support",status="unreachable"' in prom_text
+    assert 'lsb_proxy_requests_total{alias="support",status="500"' in prom_text

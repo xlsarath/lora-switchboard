@@ -412,12 +412,19 @@ def status(ctx: typer.Context) -> None:
         else f"[red]down[/] ({report['vllm_error']})"
     )
     out.print(f"vLLM {report['vllm_url']}: {reach}")
-    table = Table("alias", "target", "in-flight", "in vLLM", "updated", box=None, pad_edge=False)
+    table = Table(
+        "alias", "target", "in-flight", "served", "in vLLM", "updated", box=None, pad_edge=False
+    )
     for item in report["aliases"]:
         alias = item["alias"]
         in_vllm = {True: "[green]yes[/]", False: "[red]NO[/]", None: "?"}[item["in_vllm"]]
         table.add_row(
-            alias["name"], alias["target"], str(item["inflight"]), in_vllm, alias["updated_at"][:19]
+            alias["name"],
+            alias["target"],
+            str(item["inflight"]),
+            str(item.get("served_since_start", "-")),
+            in_vllm,
+            alias["updated_at"][:19],
         )
     out.print(table if report["aliases"] else "no aliases yet")
     loaded = ", ".join(v["served_name"] for v in report["loaded_versions"]) or "-"
