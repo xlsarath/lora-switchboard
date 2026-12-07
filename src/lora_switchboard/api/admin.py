@@ -120,7 +120,9 @@ async def unload(
 
 @router.post("/adapters/{adapter}/gc")
 async def gc(adapter: str, service: Service, body: GcRequest | None = None) -> GcResult:
-    return await service.gc(adapter, keep=body.keep if body else None)
+    return await service.gc(
+        adapter, keep=body.keep if body else None, dry_run=body.dry_run if body else False
+    )
 
 
 @router.post("/reconcile")
