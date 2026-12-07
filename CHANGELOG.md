@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Added `--dry-run` to `gc` to preview versions that would be unloaded without changing runtime adapters.
+
 ## [0.1.0] - 2026-11-16
 
 First public release.

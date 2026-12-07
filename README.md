@@ -268,7 +268,7 @@ protected). Add `--json` before any command for machine-readable output.
 | `promote ALIAS support-bot@v7` | Point an alias at a version (`v7` / `7` work for existing aliases). Loads it if needed. Versions that never passed smoke need `--force`. |
 | `rollback ALIAS [--to v5]` | Back to the previous good version; reloads it if it had been unloaded. |
 | `unload support-bot@v5 [--no-drain]` | Drain and unload a version no alias uses. |
-| `gc ADAPTER [--keep N]` | Unload versions beyond the alias target and newest rollback candidates. |
+| `gc ADAPTER [--keep N] [--dry-run]` | Unload versions beyond the alias target and newest rollback candidates. Use `--dry-run` to preview which versions would be unloaded. |
 | `status` | Aliases, targets, in-flight requests, whether each target is really loaded in vLLM. |
 | `versions [ADAPTER]` | All versions with state and load status. |
 | `history [--adapter A] [--alias A] [--limit N]` | The event log, newest first. |
@@ -296,7 +296,7 @@ Errors share one shape: `{"error": {"code", "message", "details"}}`.
 | `POST /admin/aliases/{alias}/promote` | `{version, adapter?, force?}` | |
 | `POST /admin/aliases/{alias}/rollback` | `{to_version?}` | `409` if there is no earlier good version. |
 | `POST /admin/adapters/{adapter}/versions/{n}/unload` | `{drain?}` | `409` if an alias routes to it. |
-| `POST /admin/adapters/{adapter}/gc` | `{keep?}` | |
+| `POST /admin/adapters/{adapter}/gc` | `{keep?, dry_run?}` | Set `dry_run` to `true` to preview without unloading. |
 | `POST /admin/reconcile` | | |
 | `GET /admin/status` · `/admin/aliases` · `/admin/adapters` · `/admin/versions?adapter=` · `/admin/history?adapter=&alias=&limit=` | | |
 | `GET /v1/models` | | vLLM's list plus one entry per alias (`root` = current target). |

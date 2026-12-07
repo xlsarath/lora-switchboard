@@ -671,7 +671,13 @@ class RolloutService:
 
     # ================================================================== gc
 
-    async def gc(self, adapter: str, *, keep: int | None = None) -> GcResult:
+    async def gc(
+        self,
+        adapter: str,
+        *,
+        keep: int | None = None,
+        dry_run: bool = False,
+    ) -> GcResult:
         """Unload loaded versions beyond the ``keep`` most useful ones per adapter.
 
         Alias targets are always kept and count toward ``keep``; the remaining
@@ -708,6 +714,9 @@ class RolloutService:
 
         result = GcResult(kept=kept)
         for version in candidates:
+            if dry_run:
+                result.unloaded.append(version.served_name)
+                continue
             try:
                 await self.unload(version.adapter, version.version, reason="gc")
                 result.unloaded.append(version.served_name)
