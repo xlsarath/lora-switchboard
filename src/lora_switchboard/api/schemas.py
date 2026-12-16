@@ -77,3 +77,4 @@ class UnloadRequest(_Body):
 
 class GcRequest(_Body):
     keep: int | None = Field(default=None, ge=1)
+    dry_run: bool = False

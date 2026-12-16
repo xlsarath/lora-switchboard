@@ -82,6 +82,7 @@ class GcResult(BaseModel):
     unloaded: list[str] = Field(default_factory=list)
     kept: list[str] = Field(default_factory=list)
     skipped: dict[str, str] = Field(default_factory=dict)
+    dry_run: bool = False
 
 
 class ReconcileResult(BaseModel):
@@ -672,7 +673,13 @@ class RolloutService:
 
     # ================================================================== gc
 
-    async def gc(self, adapter: str, *, keep: int | None = None) -> GcResult:
+    async def gc(
+        self,
+        adapter: str,
+        *,
+        keep: int | None = None,
+        dry_run: bool = False,
+    ) -> GcResult:
         """Unload loaded versions beyond the ``keep`` most useful ones per adapter.
 
         Alias targets are always kept and count toward ``keep``; the remaining
@@ -707,14 +714,27 @@ class RolloutService:
             else:
                 candidates.append(version)
 
-        result = GcResult(kept=kept)
+        result = GcResult(kept=kept, dry_run=dry_run)
         for version in candidates:
+            if dry_run:
+                result.unloaded.append(version.served_name)
+                continue
             try:
                 await self.unload(version.adapter, version.version, reason="gc")
                 result.unloaded.append(version.served_name)
             except ConflictError as exc:
                 result.skipped[version.served_name] = exc.message
-        if result.unloaded or result.skipped:
+        if dry_run:
+            log.info(
+                "gc dry run",
+                extra={
+                    "adapter": adapter,
+                    "keep": keep,
+                    "would_unload": result.unloaded,
+                    "skipped": len(result.skipped),
+                },
+            )
+        elif result.unloaded or result.skipped:
             log.info(
                 "gc finished",
                 extra={

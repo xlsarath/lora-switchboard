@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
 import re
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,26 @@ def smoke_file(tmp_path: Path) -> Path:
     path = tmp_path / "smoke.yaml"
     path.write_text(SMOKE_YAML)
     return path
+
+
+@pytest.fixture
+def live_gc(tmp_path: Path) -> Iterator[LiveStack]:
+    fake = create_fake_vllm(
+        base_model=BASE_MODEL,
+        load_delay_s=0.0,
+        token_delay_s=0.005,
+    )
+    with ServerThread(fake) as vllm_server:
+        settings = make_settings(
+            tmp_path,
+            vllm_url=vllm_server.url,
+            drain_delay_s=0.2,
+            keep_loaded=4,
+            auto_gc=False,
+        )
+        app = create_app(settings)
+        with ServerThread(app) as sb_server:
+            yield LiveStack(sb_server.url, vllm_server.url, fake.state.fake, app)
 
 
 def cli(live: LiveStack, *args: str) -> tuple[int, str]:
@@ -101,6 +122,46 @@ def test_full_rollout_through_the_cli(live: LiveStack, smoke_file: Path) -> None
     assert code == 0
     assert '"vllm_reachable": true' in out
     assert '"served_since_start": 0' in out
+
+
+def test_gc_dry_run_through_the_cli(live_gc: LiveStack, smoke_file: Path) -> None:
+    for n in (1, 2, 3, 4):
+        code, out = cli(
+            live_gc,
+            "deploy",
+            "support-bot",
+            "--path",
+            f"/adapters/support/v{n}",
+            "--base-model",
+            BASE_MODEL,
+            "--alias",
+            "support",
+            "--smoke",
+            str(smoke_file),
+        )
+        assert code == 0, out
+
+    adapters_before = sorted(live_gc.fake.adapters)
+
+    code, out = cli(live_gc, "gc", "support-bot", "--keep", "2", "--dry-run")
+
+    assert code == 0, out
+    assert "kept:" in out
+    assert "would unload:" in out
+    assert "support-bot@v1" in out
+    assert "support-bot@v2" in out
+    assert sorted(live_gc.fake.adapters) == adapters_before
+
+    code, out = cli(live_gc, "gc", "support-bot", "--keep", "2")
+
+    assert code == 0, out
+    assert "unloaded:" in out
+    assert "support-bot@v1" in out
+    assert "support-bot@v2" in out
+    assert sorted(live_gc.fake.adapters) == [
+        "support-bot@v3",
+        "support-bot@v4",
+    ]
 
 
 def test_cli_argument_errors(live: LiveStack, smoke_file: Path) -> None:

@@ -376,14 +376,26 @@ def gc(
     keep: Annotated[
         int | None, typer.Option(min=1, help="Versions to keep loaded (default: server's).")
     ] = None,
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", help="Don't unload anything, just report what would be done."),
+    ] = False,
 ) -> None:
     """Unload versions beyond the newest rollback candidates."""
     c = _ctx(ctx)
-    result = c.call("POST", f"/admin/adapters/{adapter}/gc", {"keep": keep} if keep else {})
+    result = c.call(
+        "POST",
+        f"/admin/adapters/{adapter}/gc",
+        {"keep": keep, "dry_run": dry_run} if keep else {"dry_run": dry_run},
+    )
     if c.as_json:
         return _emit_json(result)
     out.print(f"kept: {', '.join(result['kept']) or '-'}")
-    out.print(f"unloaded: {', '.join(result['unloaded']) or '-'}")
+
+    if dry_run:
+        out.print(f"would unload: {', '.join(result['unloaded']) or '-'}")
+    else:
+        out.print(f"unloaded: {', '.join(result['unloaded']) or '-'}")
     for name, reason in result["skipped"].items():
         out.print(f"[yellow]skipped {name}: {reason}[/]")
     return None

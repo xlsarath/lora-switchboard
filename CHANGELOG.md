@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Added `--dry-run` to `gc` to preview versions that would be unloaded without changing runtime adapters.
 - Per-alias completed request counter (`served_since_start`) in `GET /admin/status`
   and `served` column in `lora-switchboard status` (#5).
 

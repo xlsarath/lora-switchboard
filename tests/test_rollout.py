@@ -319,6 +319,27 @@ async def test_gc_keeps_alias_target_and_newest_rollback_candidates(
     assert result.unloaded == ["support-bot@v3"]
 
 
+async def test_gc_dry_run_does_not_unload_adapters(stack: Stack, smoke_spec: SmokeSpec) -> None:
+    for n in (1, 2, 3, 4):
+        await ship(stack, smoke_spec, f"/adapters/support/v{n}")
+
+    adapters_before = sorted(stack.fake.adapters)
+
+    dry_result = await stack.service.gc("support-bot", keep=2, dry_run=True)
+
+    assert dry_result.dry_run is True
+    assert sorted(dry_result.kept) == ["support-bot@v3", "support-bot@v4"]
+    assert sorted(dry_result.unloaded) == ["support-bot@v1", "support-bot@v2"]
+    assert sorted(stack.fake.adapters) == adapters_before
+
+    real_result = await stack.service.gc("support-bot", keep=2)
+
+    assert real_result.dry_run is False
+    assert sorted(real_result.kept) == sorted(dry_result.kept)
+    assert sorted(real_result.unloaded) == sorted(dry_result.unloaded)
+    assert sorted(stack.fake.adapters) == ["support-bot@v3", "support-bot@v4"]
+
+
 async def test_auto_gc_after_promote_respects_drain(tmp_path: Path, fake_app, smoke_spec) -> None:  # type: ignore[no-untyped-def]
     settings = make_settings(tmp_path, keep_loaded=1, auto_gc=True, drain_delay_s=0.05)
     registry = Registry(settings.db_path)
