@@ -52,13 +52,19 @@ class Expectation(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     contains: list[str] = Field(default_factory=list)
+    contains_any: list[str] = Field(default_factory=list)
     not_contains: list[str] = Field(default_factory=list)
     regex: str | None = None
     json_schema: dict[str, Any] | None = None
     max_latency_ms: float | None = Field(default=None, gt=0)
     case_sensitive: bool = False
 
-    _as_list_contains = field_validator("contains", "not_contains", mode="before")(_as_list)
+    _as_list_contains = field_validator(
+        "contains",
+        "contains_any",
+        "not_contains",
+        mode="before",
+    )(_as_list)
 
     @field_validator("regex")
     @classmethod
@@ -165,6 +171,8 @@ def evaluate(
         return needle if expect.case_sensitive else needle.lower()
 
     failures.extend(f"missing {n!r}" for n in expect.contains if norm(n) not in haystack)
+    if expect.contains_any and not any(norm(n) in haystack for n in expect.contains_any):
+        failures.append(f"none of {expect.contains_any!r} found")
     failures.extend(f"unexpected {n!r}" for n in expect.not_contains if norm(n) in haystack)
     if expect.regex is not None:
         flags = 0 if expect.case_sensitive else re.IGNORECASE

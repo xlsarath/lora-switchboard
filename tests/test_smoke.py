@@ -13,6 +13,32 @@ def test_contains_is_case_insensitive_by_default() -> None:
     assert evaluate(strict, "happy to help", 10, None) == ["missing 'HELP'"]
 
 
+def test_contains_any_matches_one_alternative_or_reports_all() -> None:
+    expect = Expectation(contains_any=["refund", "money back"])
+    assert evaluate(expect, "Your MONEY BACK request", 1, None) == []
+    assert evaluate(expect, "Exchange only", 1, None) == ["none of ['refund', 'money back'] found"]
+
+
+def test_contains_any_accepts_a_single_string_and_respects_case() -> None:
+    spec = SmokeSpec.from_yaml(
+        "tests: [{name: a, prompt: x, expect: {contains_any: Refund, case_sensitive: true}}]"
+    )
+    expect = spec.tests[0].expect
+    assert expect.contains_any == ["Refund"]
+    assert evaluate(expect, "Refund issued", 1, None) == []
+    assert evaluate(expect, "refund issued", 1, None) == ["none of ['Refund'] found"]
+
+
+def test_empty_contains_any_is_inactive() -> None:
+    assert evaluate(Expectation(contains_any=[]), "Exchange only", 1, None) == []
+
+
+def test_contains_any_does_not_replace_other_expectations() -> None:
+    expect = Expectation(contains=["approved"], contains_any=["refund"], not_contains=["pending"])
+    failures = evaluate(expect, "Refund pending", 1, None)
+    assert failures == ["missing 'approved'", "unexpected 'pending'"]
+
+
 def test_not_contains_and_regex() -> None:
     expect = Expectation(not_contains="as an AI", regex=r"order #\d+")
     assert evaluate(expect, "Your order #42 shipped", 1, None) == []
