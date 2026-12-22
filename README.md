@@ -224,6 +224,7 @@ tests:
       - {role: user, content: "Where is my order?"}
     expect:
       contains: ["help"]
+      contains_any: ["order", "shipment"]
       not_contains: ["as an AI"]
 
   - name: classifies intent as JSON
@@ -242,11 +243,12 @@ tests:
 | `messages` / `prompt` | list / string | Exactly one per test: chat (`/v1/chat/completions`) or text (`/v1/completions`). |
 | `params` | mapping | Extra request fields (`temperature`, `max_tokens`, `stop`, ...). |
 | `expect.contains` | string or list | Every string must appear. |
+| `expect.contains_any` | string or list | At least one string must appear. An empty list skips this check. |
 | `expect.not_contains` | string or list | None of these may appear. |
 | `expect.regex` | string | Python regex that must match somewhere (`re.search`, DOTALL). |
 | `expect.json_schema` | mapping | Output must parse as JSON (a fenced ```` ```json ```` block is accepted) and validate (Draft 2020-12). |
 | `expect.max_latency_ms` | number | Wall-clock budget for this request. |
-| `expect.case_sensitive` | bool | Default `false`, applies to `contains`, `not_contains` and `regex`. |
+| `expect.case_sensitive` | bool | Default `false`, applies to `contains`, `contains_any`, `not_contains` and `regex`. |
 
 Suites are validated up front: bad regexes, invalid schemas, duplicate names
 and unknown keys are rejected before anything is loaded. More examples:
@@ -439,7 +441,7 @@ A useful alert: `increase(lsb_rollout_events_total{event="smoke_fail"}[1h]) > 0`
 - [ ] Shadow traffic to a candidate version before promotion
 - [ ] Postgres registry and multi-replica switchboard (route change notifications)
 - [ ] Adapter fetch + checksum verification (S3, GCS, Hugging Face Hub)
-- [ ] Smoke checks: semantic similarity, LLM-as-judge hook, `contains_any`
+- [ ] Smoke checks: semantic similarity, LLM-as-judge hook
 - [ ] SGLang and other OpenAI-compatible servers with dynamic LoRA
 - [ ] Helm chart
 

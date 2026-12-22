@@ -8,6 +8,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Smoke tests can require at least one of several strings with
+  `expect.contains_any` (#2).
 - Per-alias completed request counter (`served_since_start`) in `GET /admin/status`
   and `served` column in `lora-switchboard status` (#5).
 
